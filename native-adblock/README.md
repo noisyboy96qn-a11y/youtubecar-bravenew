@@ -1,10 +1,10 @@
 # YoutubeCar native adblock bridge
 
-This is a native bridge scaffold for Brave's `adblock-rust` engine.
+This is a native JNI bridge scaffold for Brave's `adblock-rust` engine.
 
 ## Java/Kotlin API expected by JNI
 
-The exported JNI names currently assume this class:
+The exported JNI names currently assume this Java package and class:
 
 ```kotlin
 package com.youtubecar.adblock
@@ -23,7 +23,7 @@ object BraveAdblock {
 }
 ```
 
-Change the JNI symbol names if the real app package differs. The repository does not currently contain Android source, so this package is a placeholder rather than a verified app namespace.
+The package is a placeholder because this repository contains an APK only and its actual application package/source has not yet been inspected. Change the JNI symbol names and bridge package if needed.
 
 ## WebView integration sketch
 
@@ -32,20 +32,17 @@ override fun shouldInterceptRequest(
     view: WebView,
     request: WebResourceRequest
 ): WebResourceResponse? {
-    val type = mapWebViewResourceType(request)
+    val resourceType = mapWebViewResourceType(request)
     val blocked = BraveAdblock.nativeIsBlocked(
         request.url.toString(),
         request.requestHeaders["Referer"] ?: view.url.orEmpty(),
-        type
+        resourceType
     )
 
     if (blocked) {
         return WebResourceResponse(
             "text/plain",
             "utf-8",
-            204,
-            "Blocked by YoutubeCar",
-            emptyMap(),
             ByteArrayInputStream(ByteArray(0))
         )
     }
@@ -53,10 +50,14 @@ override fun shouldInterceptRequest(
 }
 ```
 
-This is a wiring example, not a drop-in class: implement `mapWebViewResourceType` using the app's AndroidX/WebView version and compile against the actual project.
+This is illustrative wiring, not a drop-in patch. The app's actual callback, API level, package, and request-type mapping must be discovered from the APK before patching.
 
 ## Filter list initialization
 
-Fetch filter lists with HTTPS, enforce size/time limits, validate the response, and pass their contents to `nativeInitialize`. Include a user-visible enabled/disabled setting and a way to recover if a list breaks playback.
+Fetch filter lists over HTTPS with size/time limits, validate their content, and pass the concatenated rules to `nativeInitialize`. Initialize once at startup or before loading YouTube; refresh lists off the UI thread and replace the engine by calling `nativeInitialize` again.
 
-Do not fetch a list on every request. Initialize once and refresh on a background worker.
+Do not fetch a list for every network request.
+
+## Build
+
+The GitHub Actions workflow builds the native library for Android ABIs and attaches it as a workflow artifact. The artifact is not itself an installable APK: APK integration still needs a verified WebView callback hook and APK repackaging/signing.
