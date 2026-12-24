@@ -10,6 +10,6 @@ name = "youtubecar_adblock"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Avoid the single-thread feature so Engine can be held behind a process-wide Mutex.
+# Disable single-thread to make Engine safe to hold behind a process-wide Mutex.
 adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 jni = "0.21"
