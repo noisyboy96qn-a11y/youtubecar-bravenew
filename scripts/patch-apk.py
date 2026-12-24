@@ -168,8 +168,15 @@ def intercepted_method() -> str:
     invoke-virtual {v0}, Landroid/net/Uri;->toString()Ljava/lang/String;
     move-result-object v0
 
-    invoke-virtual {p1}, Landroid/webkit/WebView;->getUrl()Ljava/lang/String;
+    # shouldInterceptRequest runs on WebView's background request thread.
+    # Never call WebView methods here; obtain the document URL from request
+    # metadata instead. The Referer header may be absent, in which case use "".
+    invoke-interface {p2}, Landroid/webkit/WebResourceRequest;->getRequestHeaders()Ljava/util/Map;
     move-result-object v1
+    const-string v2, "Referer"
+    invoke-interface {v1, v2}, Ljava/util/Map;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Ljava/lang/String;
     if-nez v1, :brave_source_ready
     const-string v1, ""
 
@@ -235,8 +242,14 @@ def patch(decoded: Path, native_libs: Path) -> list[str]:
     if "BraveAdblock->nativeIsBlocked" in source[start:end_marker]:
         raise RuntimeError("Brave adblock hook already appears to be installed")
 
+    # Guard against reintroducing UI-thread-only WebView calls into this
+    # background callback. Source URL must come from request metadata.
+    patched_method = intercepted_method()
+    if "Landroid/webkit/WebView;->getUrl()" in patched_method:
+        raise RuntimeError("unsafe WebView.getUrl() call in shouldInterceptRequest patch")
+
     end = end_marker + len(".end method")
-    source = source[:start] + intercepted_method().rstrip() + source[end:]
+    source = source[:start] + patched_method.rstrip() + source[end:]
     target.write_text(source, encoding="utf-8")
 
     bridge = decoded / BRIDGE_SMALI
