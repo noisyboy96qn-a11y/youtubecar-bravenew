@@ -44,7 +44,14 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool unzip
+          sudo apt-get install -y unzip
+          APKTOOL_VERSION="3.0.3"
+          APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
+          curl -fsSL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o /tmp/apktool.jar
+          echo "${APKTOOL_SHA256}  /tmp/apktool.jar" | sha256sum --check
+          sudo install -m 0644 /tmp/apktool.jar /opt/apktool.jar
+          printf '#!/usr/bin/env bash\nexec java -jar /opt/apktool.jar "$@"\n' | sudo tee /usr/local/bin/apktool >/dev/null
+          sudo chmod +x /usr/local/bin/apktool
           JADX_VERSION="1.5.1"
           curl -fsSL "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" -o /tmp/jadx.zip
           sudo mkdir -p /opt/jadx
@@ -160,10 +167,16 @@ jobs:
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      - name: Install APKTool
+      - name: Install modern APKTool
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apktool unzip
+          APKTOOL_VERSION="3.0.3"
+          APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
+          curl -fsSL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o /tmp/apktool.jar
+          echo "${APKTOOL_SHA256}  /tmp/apktool.jar" | sha256sum --check
+          sudo install -m 0644 /tmp/apktool.jar /opt/apktool.jar
+          printf '#!/usr/bin/env bash\nexec java -jar /opt/apktool.jar "$@"\n' | sudo tee /usr/local/bin/apktool >/dev/null
+          sudo chmod +x /usr/local/bin/apktool
+          apktool --version
 
       - name: Download decoded APK
         uses: actions/download-artifact@v4
