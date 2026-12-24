@@ -302,7 +302,9 @@ def patch_car_input_proxy(decoded: Path) -> None:
     field = ".field private pageInputPending:Z"
     method_name = ".method public startPendingCarInput()V"
     old_start = """    iget-object v1, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->host:Lcom/otonoj1301/ytcar/ui/UiHost;
+
     iget-object v0, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->webInput:Landroid/widget/EditText;
+
     invoke-interface {v1, v0}, Lcom/otonoj1301/ytcar/ui/UiHost;->startInput(Landroid/widget/EditText;)V"""
     new_start = """    const/4 v1, 0x1
     iput-boolean v1, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->pageInputPending:Z
