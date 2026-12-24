@@ -1,0 +1,7 @@
+This module uses Brave's adblock-rust crate.
+
+Upstream: https://github.com/brave/adblock-rust
+Crate: https://crates.io/crates/adblock
+License: Mozilla Public License 2.0 (MPL-2.0)
+
+Review upstream LICENSE and MPL-2.0 source-distribution obligations before shipping binaries.
