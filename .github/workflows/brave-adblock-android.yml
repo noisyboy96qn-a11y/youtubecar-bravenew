@@ -1,0 +1,165 @@
+name: Brave adblock Android pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_path:
+        description: APK path in this repository
+        required: true
+        default: YoutubeCar-v17-Personal.apk
+        type: string
+  push:
+    branches:
+      - main
+      - integration/brave-adblock-rust
+    paths:
+      - ".github/workflows/brave-adblock-android.yml"
+      - "native-adblock/**"
+      - "scripts/analyze-apk.sh"
+      - "YoutubeCar-v17-Personal.apk"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brave-adblock-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-apk:
+    name: Inspect existing APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install APK analysis tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool unzip
+          JADX_VERSION="1.5.1"
+          curl -fsSL "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" -o /tmp/jadx.zip
+          sudo mkdir -p /opt/jadx
+          sudo unzip -q /tmp/jadx.zip -d /opt/jadx
+          sudo ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx
+
+      - name: Set up Android SDK build tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Analyze APK
+        env:
+          APK_PATH: ${{ inputs.apk_path || 'YoutubeCar-v17-Personal.apk' }}
+        run: |
+          chmod +x scripts/analyze-apk.sh
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt" scripts/analyze-apk.sh "$APK_PATH" build/apk-analysis
+
+      - name: Verify original APK signature (read-only)
+        if: always()
+        continue-on-error: true
+        env:
+          APK_PATH: ${{ inputs.apk_path || 'YoutubeCar-v17-Personal.apk' }}
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          if [[ -f "$APK_PATH" && -x "$APKSIGNER" ]]; then
+            mkdir -p build/apk-analysis
+            "$APKSIGNER" verify --verbose "$APK_PATH" | tee build/apk-analysis/signature.txt
+          fi
+
+      - name: Upload APK analysis
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtubecar-apk-analysis
+          path: build/apk-analysis/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-native:
+    name: Build Brave adblock Rust library
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
+
+      - name: Set up Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build native libraries
+        working-directory: native-adblock
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o ../build/jniLibs \
+            build --release
+
+      - name: Upload native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtubecar-brave-adblock-native
+          path: build/jniLibs/
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    name: Bundle analysis and native outputs
+    runs-on: ubuntu-latest
+    needs:
+      - analyze-apk
+      - build-native
+    steps:
+      - name: Download APK analysis
+        uses: actions/download-artifact@v4
+        with:
+          name: youtubecar-apk-analysis
+          path: bundle/apk-analysis
+
+      - name: Download native libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: youtubecar-brave-adblock-native
+          path: bundle/jniLibs
+
+      - name: Create integration bundle
+        run: |
+          cat > bundle/README.txt <<'EOF'
+          YoutubeCar / Brave adblock integration bundle
+
+          apk-analysis/: static analysis of the original APK.
+          jniLibs/: Brave adblock Rust JNI libraries compiled for Android.
+
+          This is NOT a patched or signed APK. The app currently exists in this
+          repository only as a prebuilt APK. A verified WebView callback hook
+          and Android bridge class must be connected before repackaging.
+          EOF
+          cd bundle
+          zip -qr ../youtubecar-brave-adblock-bundle.zip .
+
+      - name: Upload integration bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtubecar-brave-adblock-bundle
+          path: youtubecar-brave-adblock-bundle.zip
+          if-no-files-found: error
+          retention-days: 14
