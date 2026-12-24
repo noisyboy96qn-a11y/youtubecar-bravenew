@@ -1,0 +1,2 @@
+! Placeholder file. GitHub Actions downloads and concatenates pinned Brave filter lists here before compiling the native library.
+! This placeholder is not intended to be shipped.
