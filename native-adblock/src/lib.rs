@@ -1,14 +1,15 @@
 //! JNI bridge for Brave's adblock-rust engine.
 //!
-//! Android should call initialize() once, then isBlocked() from the
-//! WebViewClient request interception callback. This crate deliberately
-//! keeps WebView response construction in Kotlin/Java.
+//! The Android app should call nativeInitialize once after loading the filter
+//! list and nativeIsBlocked from a WebView request interception callback.
+//! WebView response construction stays in Kotlin/Java.
 
 use std::sync::{Mutex, OnceLock};
 
 use adblock::{
-    engine::{Engine, EngineOptions},
+    engine::Engine,
     lists::{FilterSet, ParseOptions},
+    request::Request,
 };
 use jni::{
     objects::{JClass, JString},
@@ -16,49 +17,50 @@ use jni::{
     JNIEnv,
 };
 
-static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+static ENGINE: OnceLock<Mutex<Option<Engine>>> = OnceLock::new();
 
-fn with_engine<T>(f: impl FnOnce(&mut Engine) -> T) -> Option<T> {
-    let lock = ENGINE.get()?;
-    let mut engine = lock.lock().ok()?;
-    Some(f(&mut engine))
+fn engine_slot() -> &'static Mutex<Option<Engine>> {
+    ENGINE.get_or_init(|| Mutex::new(None))
 }
 
-/// Initialize the engine with filter-list text.
+fn java_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, ()> {
+    env.get_string(value)
+        .map(|value| value.into())
+        .map_err(|_| ())
+}
+
+/// Initialize (or replace) the filter engine with ABP/uBlock-compatible rules.
 ///
-/// The caller should fetch and persist lists outside JNI, then pass the
-/// concatenated text here. Re-initialization replaces the current engine.
+/// Pass the text of one or more newline-separated filter lists. Fetch and
+/// validate lists in Android code; do not download data from inside JNI.
 #[no_mangle]
 pub extern "system" fn Java_com_youtubecar_adblock_BraveAdblock_nativeInitialize(
     mut env: JNIEnv,
     _class: JClass,
     rules: JString,
 ) -> jint {
-    let rules: String = match env.get_string(&rules) {
-        Ok(value) => value.into(),
-        Err(_) => return -1,
+    let rules = match java_string(&mut env, &rules) {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => return -1,
     };
 
-    let mut filter_set = FilterSet::new(ParseOptions::default());
-    let parsed = filter_set.add_filter_list(&rules);
-    let engine = Engine::from_filter_set(filter_set, EngineOptions::default());
+    let mut filter_set = FilterSet::new(false);
+    filter_set.add_filter_list(rules, ParseOptions::default());
+    let engine = Engine::new_with_filter_set(filter_set);
 
-    // Keep initialization explicit so callers can distinguish JNI/string errors
-    // from successful engine construction. The parser may skip unsupported rules.
-    let _ = parsed;
-    let _ = ENGINE.set(Mutex::new(engine));
-
-    // OnceLock cannot be replaced in place. A second initialization is treated
-    // as already initialized; create a process restart or add a replaceable
-    // synchronization wrapper if live list refresh is required.
-    0
+    match engine_slot().lock() {
+        Ok(mut slot) => {
+            *slot = Some(engine);
+            0
+        }
+        Err(_) => -2,
+    }
 }
 
-/// Return true when the request should be blocked.
+/// Return JNI_TRUE when Brave's engine says the request should be blocked.
 ///
-/// `request_type` uses Brave's ResourceType debug names (for example
-/// `Image`, `Script`, `Stylesheet`, `XmlHttpRequest`, `Media`).
-/// Unknown resource types are passed through conservatively.
+/// Resource names are normalized to the request-type strings understood by
+/// adblock-rust. Unknown names are passed through as "other".
 #[no_mangle]
 pub extern "system" fn Java_com_youtubecar_adblock_BraveAdblock_nativeIsBlocked(
     mut env: JNIEnv,
@@ -67,43 +69,51 @@ pub extern "system" fn Java_com_youtubecar_adblock_BraveAdblock_nativeIsBlocked(
     source_url: JString,
     request_type: JString,
 ) -> jboolean {
-    let url: String = match env.get_string(&url) {
-        Ok(value) => value.into(),
+    let url = match java_string(&mut env, &url) {
+        Ok(value) => value,
         Err(_) => return 0,
     };
-    let source_url: String = match env.get_string(&source_url) {
-        Ok(value) => value.into(),
+    let source_url = match java_string(&mut env, &source_url) {
+        Ok(value) => value,
         Err(_) => return 0,
     };
-    let request_type: String = match env.get_string(&request_type) {
-        Ok(value) => value.into(),
+    let request_type = match java_string(&mut env, &request_type) {
+        Ok(value) => value,
         Err(_) => return 0,
     };
 
-    let Some(blocked) = with_engine(|engine| {
-        let resource_type = match request_type.as_str() {
-            "Document" => adblock::lists::ResourceType::Document,
-            "SubDocument" => adblock::lists::ResourceType::SubDocument,
-            "Stylesheet" => adblock::lists::ResourceType::Stylesheet,
-            "Script" => adblock::lists::ResourceType::Script,
-            "Image" => adblock::lists::ResourceType::Image,
-            "Font" => adblock::lists::ResourceType::Font,
-            "Media" => adblock::lists::ResourceType::Media,
-            "XmlHttpRequest" => adblock::lists::ResourceType::XmlHttpRequest,
-            "Ping" => adblock::lists::ResourceType::Ping,
-            "WebSocket" => adblock::lists::ResourceType::WebSocket,
-            "Other" => adblock::lists::ResourceType::Other,
-            _ => return false,
-        };
+    let normalized_type = match request_type.to_ascii_lowercase().as_str() {
+        "document" | "main_frame" => "document",
+        "subdocument" | "sub_frame" => "subdocument",
+        "stylesheet" => "stylesheet",
+        "script" => "script",
+        "image" | "imageset" => "image",
+        "font" => "font",
+        "media" => "media",
+        "xmlhttprequest" | "xhr" | "fetch" => "xmlhttprequest",
+        "websocket" => "websocket",
+        "ping" | "beacon" => "ping",
+        "popup" => "popup",
+        "object" => "object",
+        _ => "other",
+    };
 
-        let request = adblock::request::Request::new(&url, &source_url, resource_type);
-        match request {
-            Ok(request) => engine.check_network_request(&request).matched,
-            Err(_) => false,
-        }
-    }) else {
+    let request = match Request::new(&url, &source_url, normalized_type, "GET") {
+        Ok(value) => value,
+        Err(_) => return 0,
+    };
+
+    let slot = match engine_slot().lock() {
+        Ok(value) => value,
+        Err(_) => return 0,
+    };
+    let Some(engine) = slot.as_ref() else {
         return 0;
     };
 
-    if blocked { 1 } else { 0 }
+    if engine.check_network_request(&request).should_block() {
+        1
+    } else {
+        0
+    }
 }
