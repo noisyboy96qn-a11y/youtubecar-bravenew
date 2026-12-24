@@ -1,0 +1,15 @@
+[package]
+name = "youtubecar-adblock"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+name = "youtubecar_adblock"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Brave's maintained Rust content-blocking engine.
+adblock = { version = "0.14", default-features = true }
+jni = "0.21"
