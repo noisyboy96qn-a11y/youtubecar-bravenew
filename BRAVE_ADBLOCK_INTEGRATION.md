@@ -10,6 +10,7 @@ Workflow: `.github/workflows/brave-adblock-android.yml`
 2. Download pinned Brave filter sources (Brave main, Brave unbreak, EasyList, EasyPrivacy).
 3. Compile `native-adblock` as JNI shared libraries for `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
 4. Patch `com.otonoj1301.ytcar.ui.PlayerScreen$BrowserClient.shouldInterceptRequest(WebView, WebResourceRequest)`.
+   - The callback runs on a WebView request/background thread. It must not call `WebView.getUrl()` or any other UI-thread-only WebView method; the patch obtains the source document from the request `Referer` header, falling back to an empty string.
 5. Preserve YoutubeCar's existing `MediaButtonHelper.shouldInterceptAd` call, then consult Brave's network filtering engine for the request.
 6. Rebuild with APKTool 3.x, 16 KB-align native libraries, sign the rebuilt APK, and verify the signature, app ID, and packaged ABIs.
 7. Upload the APK and a bundle of the analysis/native outputs as GitHub Actions artifacts.
