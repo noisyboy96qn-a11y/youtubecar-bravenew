@@ -1,53 +1,47 @@
-# Brave adblock-rust integration plan for YoutubeCar
+# YoutubeCar + Brave adblock-rust
 
-## Repository status
+This repository contains the original prebuilt APK rather than an Android Studio source project. The integration is therefore performed by a GitHub Actions pipeline that decodes the APK, patches its verified Smali WebView callback, builds Brave's Rust engine for Android, and repackages/re-signs the APK.
 
-The repository currently contains only `YoutubeCar-v17-Personal.apk`; it does not contain Android source, Gradle files, manifest, WebView setup, or application package identifiers. This branch therefore adds an integration scaffold and implementation notes, not a claim that the distributed APK has been modified.
+## What the workflow does
 
-## Recommended architecture
+Workflow: `.github/workflows/brave-adblock-android.yml`
 
-Use Brave's maintained Rust engine as a native library and connect it to the app's Android WebView request pipeline:
+1. Decode the APK and inspect its manifest, package ID, permissions, WebView classes, and original signature.
+2. Download pinned Brave filter sources (Brave main, Brave unbreak, EasyList, EasyPrivacy).
+3. Compile `native-adblock` as JNI shared libraries for `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
+4. Patch `com.otonoj1301.ytcar.ui.PlayerScreen$BrowserClient.shouldInterceptRequest(WebView, WebResourceRequest)`.
+5. Preserve YoutubeCar's existing `MediaButtonHelper.shouldInterceptAd` call, then consult Brave's network filtering engine for the request.
+6. Rebuild with APKTool 3.x, 16 KB-align native libraries, sign the rebuilt APK, and verify the signature, app ID, and packaged ABIs.
+7. Upload the APK and a bundle of the analysis/native outputs as GitHub Actions artifacts.
 
-1. Build a small Rust `cdylib` for Android ABIs (at minimum `arm64-v8a`; add `armeabi-v7a` only if the app supports 32-bit devices).
-2. Depend on the published `adblock` crate from crates.io. Keep the dependency version pinned and update it deliberately.
-3. Expose a narrow JNI API: initialize the engine, load filter lists, test a request URL/type/document URL, and return a block decision or redirect resource.
-4. In Android, implement WebView `WebViewClient.shouldInterceptRequest` and consult the engine before allowing the network request. Return an empty response for blocked subresources. Preserve normal WebView behavior for allowed requests.
-5. Apply cosmetic filtering separately by injecting CSS into pages after navigation. Network request blocking alone does not remove cosmetic ad placeholders.
-6. Persist enabled state and filter-list metadata with app preferences; update lists on a controlled schedule and validate downloaded list contents.
+## Main files
 
-## Important YouTube/WebView limitations
+- `native-adblock/Cargo.toml`: Rust JNI crate using Brave's `adblock` crate.
+- `native-adblock/src/lib.rs`: JNI methods for engine initialization and request matching.
+- `native-adblock/filterlists/default.txt`: build-time destination for pinned, concatenated filter lists (the workflow replaces the placeholder).
+- `native-adblock/LICENSE`: upstream MPL-2.0 license.
+- `scripts/analyze-apk.sh`: APK static-analysis/report script.
+- `scripts/patch-apk.py`: guarded Smali/JNI patcher; refuses to patch if the package, class, or method differs from the inspected APK.
+- `.github/workflows/brave-adblock-android.yml`: end-to-end CI build.
 
-- `shouldInterceptRequest` can filter many HTTP(S) subresource requests, but it is not a complete browser network stack. It does not guarantee blocking of every ad path, especially content delivered through first-party APIs, media pipelines, service workers, or requests not surfaced to the callback.
-- YouTube can change its delivery mechanisms. Do not claim guaranteed YouTube ad removal based only on URL rules.
-- For video playback reliability, avoid blocking broad YouTube, Google, or media hostnames. Start with maintained filter lists and test playback, sign-in, navigation, and recommendations.
-- WebView cosmetic filtering needs a separate DOM/CSS integration and may be affected by cross-origin frames and site changes.
-- A downloaded APK is not enough to safely insert native code. Rebuild and sign the app from source.
+## Run it
 
-## Native module in this branch
+Open the repository's Actions tab, choose **Brave adblock Android pipeline**, select **Run workflow**, and optionally set `apk_path` to another APK path committed to the repository.
 
-See `native-adblock/Cargo.toml` and `native-adblock/src/lib.rs`. The module wraps Brave's engine in a small JNI-facing interface. The Android layer must pass request metadata from `shouldInterceptRequest` and convert a blocked result into a WebView response.
+The successful CI run publishes these artifacts:
+- `youtubecar-brave-adblock-apk`: `YoutubeCar-BraveAdblock.apk`.
+- `youtubecar-brave-adblock-bundle`: APK plus analysis and native libraries.
+- `youtubecar-apk-analysis`: decoded project and report.
+- `youtubecar-brave-adblock-native`: ABI-specific shared libraries.
 
-## Android source required to finish integration
+## Signing and installation
 
-Please add the original Android project (including Gradle wrapper, app module, manifest, Kotlin/Java source, and WebView setup). Once available, wire the JNI library into the actual application module, add ABI packaging, initialize the engine at app startup, connect request interception, and run Android builds/device tests.
+The current workflow generates a new temporary CI signing key for each run. The resulting APK has a valid v3 signature, but it is not signed with the original publisher key and cannot update an installed copy of the original app. Uninstall the original first; Android may remove its local app data. For repeatable upgrade installs, replace ephemeral signing with a persistent keystore stored in GitHub Actions Secrets.
 
-## Build prerequisites
+## Known limitations
 
-- Rust toolchain compatible with the pinned Brave adblock crate.
-- Android NDK and Rust targets for each packaged ABI.
-- `cargo-ndk` (or equivalent NDK linker configuration).
-- Android Gradle Plugin configuration to package `jniLibs/<abi>/libyoutubecar_adblock.so`.
-
-Example native build (from `native-adblock/`):
-
-```sh
-cargo install cargo-ndk
-rustup target add aarch64-linux-android
-cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
-```
-
-Adjust the output path to the real Android application module.
-
-## Licensing
-
-Brave `adblock-rust` is MPL-2.0. Review the license and applicable source-distribution/notice obligations before distributing a combined application. The native wrapper in this repository is also provided under MPL-2.0 unless the project owner chooses another compatible license.
+- The build and signing are CI-verified, but no physical-device or emulator playback test is part of the workflow.
+- This integration performs network request filtering in the WebView callback. It does not add cosmetic DOM filtering or a settings UI.
+- Some YouTube ads use first-party/media delivery paths or mechanisms outside `shouldInterceptRequest`; blocking every YouTube ad is not guaranteed. Avoid broad blocking of media hosts because it can break playback.
+- The filter lists are pinned to a Brave revision for reproducibility. Update the pinned revision deliberately and test playback after rule-list changes.
+- Brave adblock-rust is MPL-2.0. Preserve applicable notices and comply with source-distribution obligations when distributing modifications.
