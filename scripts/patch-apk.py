@@ -214,7 +214,7 @@ def intercepted_method() -> str:
 
 def patch_no_fullscreen_ime(decoded: Path) -> None:
     """Keep WebView text fields on the normal keyboard UI, without Android's
-    landscape/fullscreen fullscreen IME extract UI.
+    landscape fullscreen IME mode.
     """
     target = decoded / WEBVIEW_SMALI
     if not target.exists():
@@ -248,7 +248,7 @@ def patch_no_fullscreen_ime(decoded: Path) -> None:
     invoke-super {p0, p1}, Landroid/webkit/WebView;->onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;
     move-result-object v0
 
-    # IME_FLAG_NO_FULLSCREEN (0x01000000) prevents Android from adding
+    # IME_FLAG_NO_FULLSCREEN (0x02000000) prevents Android from adding
     # fullscreen keyboard extract mode in landscape, keeping the app UI visible.
     if-eqz v0, :ime_done
     iget v1, p1, Landroid/view/inputmethod/EditorInfo;->imeOptions:I
