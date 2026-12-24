@@ -12,6 +12,7 @@ from pathlib import Path
 EXPECTED_PACKAGE = "com.ltdat.ytcar"
 TARGET_SMALI = Path("smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali")
 BRIDGE_SMALI = Path("smali/com/otonoj1301/ytcar/mod/BraveAdblock.smali")
+WEBVIEW_SMALI = Path("smali/com/otonoj1301/ytcar/ui/PlaybackWebView.smali")
 
 
 def bridge_source() -> str:
@@ -211,6 +212,57 @@ def intercepted_method() -> str:
 """
 
 
+def patch_no_extract_ui(decoded: Path) -> None:
+    """Keep WebView text fields on the normal keyboard UI, without Android's
+    landscape/fullscreen extracted-text bar.
+    """
+    target = decoded / WEBVIEW_SMALI
+    if not target.exists():
+        raise RuntimeError(f"expected PlaybackWebView class not found: {target}")
+
+    source = target.read_text(encoding="utf-8")
+    signature = (
+        ".method public onCreateInputConnection("
+        "Landroid/view/inputmethod/EditorInfo;)"
+        "Landroid/view/inputmethod/InputConnection;"
+    )
+    if signature in source:
+        start = source.find(signature)
+        end_marker = source.find(".end method", start)
+        method = source[start:end_marker]
+        if "0x1000000" in method:
+            return
+        raise RuntimeError(
+            "PlaybackWebView already overrides onCreateInputConnection; "
+            "refusing to replace an unknown implementation"
+        )
+
+    if ".super Landroid/webkit/WebView;" not in source:
+        raise RuntimeError("PlaybackWebView no longer directly extends android.webkit.WebView")
+
+    method = """\
+.method public onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;
+    .locals 3
+
+    # Let WebView create its normal input connection first.
+    invoke-super {p0, p1}, Landroid/webkit/WebView;->onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;
+    move-result-object v0
+
+    # IME_FLAG_NO_EXTRACT_UI (0x01000000) prevents Android from adding
+    # the separate fullscreen text-entry bar above the keyboard in landscape.
+    if-eqz v0, :ime_done
+    iget v1, p1, Landroid/view/inputmethod/EditorInfo;->imeOptions:I
+    const v2, 0x1000000
+    or-int/2addr v1, v2
+    iput v1, p1, Landroid/view/inputmethod/EditorInfo;->imeOptions:I
+
+    :ime_done
+    return-object v0
+.end method
+"""
+    target.write_text(source.rstrip() + "\n\n" + method, encoding="utf-8")
+
+
 def patch(decoded: Path, native_libs: Path) -> list[str]:
     manifest = decoded / "AndroidManifest.xml"
     if not manifest.exists():
@@ -252,6 +304,9 @@ def patch(decoded: Path, native_libs: Path) -> list[str]:
     source = source[:start] + patched_method.rstrip() + source[end:]
     target.write_text(source, encoding="utf-8")
 
+    # Prevent Android IME extract mode for the custom WebView's text fields.
+    patch_no_extract_ui(decoded)
+
     bridge = decoded / BRIDGE_SMALI
     bridge.parent.mkdir(parents=True, exist_ok=True)
     if bridge.exists():
@@ -291,6 +346,7 @@ def main() -> int:
     print(f"Patched package: {EXPECTED_PACKAGE}")
     print(f"WebView hook: {TARGET_SMALI}")
     print(f"Bridge class: {BRIDGE_SMALI}")
+    print(f"Keyboard UI fix: {WEBVIEW_SMALI} (IME_FLAG_NO_EXTRACT_UI)")
     print("Native libraries:")
     for item in copied:
         print(f"  - {item}")
