@@ -57,10 +57,9 @@ jobs:
       - name: Analyze APK
         env:
           APK_PATH: ${{ inputs.apk_path || 'YoutubeCar-v17-Personal.apk' }}
-          AAPT: ${{ env.ANDROID_HOME }}/build-tools/35.0.0/aapt
         run: |
           chmod +x scripts/analyze-apk.sh
-          scripts/analyze-apk.sh "$APK_PATH" build/apk-analysis
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt" scripts/analyze-apk.sh "$APK_PATH" build/apk-analysis
 
       - name: Verify original APK signature (read-only)
         if: always()
@@ -70,6 +69,7 @@ jobs:
         run: |
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           if [[ -f "$APK_PATH" && -x "$APKSIGNER" ]]; then
+            mkdir -p build/apk-analysis
             "$APKSIGNER" verify --verbose "$APK_PATH" | tee build/apk-analysis/signature.txt
           fi
 
@@ -92,7 +92,6 @@ jobs:
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
         with:
-          ndk-version: "27.2.12479018"
           packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
 
       - name: Set up Rust targets
