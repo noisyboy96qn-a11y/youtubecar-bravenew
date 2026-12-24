@@ -230,7 +230,7 @@ def patch_no_fullscreen_ime(decoded: Path) -> None:
         start = source.find(signature)
         end_marker = source.find(".end method", start)
         method = source[start:end_marker]
-        if "0x2000000" in method:
+        if "0x12000000" in method:
             return
         raise RuntimeError(
             "PlaybackWebView already overrides onCreateInputConnection; "
@@ -248,11 +248,14 @@ def patch_no_fullscreen_ime(decoded: Path) -> None:
     invoke-super {p0, p1}, Landroid/webkit/WebView;->onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;
     move-result-object v0
 
-    # IME_FLAG_NO_FULLSCREEN (0x02000000) prevents Android from adding
-    # fullscreen keyboard extract mode in landscape, keeping the app UI visible.
+    # Keep the IME non-fullscreen and explicitly disable its extracted-text
+    # editor. Together these flags target the extra "Nhập nội dung cho trang web"
+    # bar seen above the keyboard in landscape.
+    # IME_FLAG_NO_FULLSCREEN = 0x02000000
+    # IME_FLAG_NO_EXTRACT_UI = 0x10000000
     if-eqz v0, :ime_done
     iget v1, p1, Landroid/view/inputmethod/EditorInfo;->imeOptions:I
-    const v2, 0x2000000
+    const v2, 0x12000000
     or-int/2addr v1, v2
     iput v1, p1, Landroid/view/inputmethod/EditorInfo;->imeOptions:I
 
