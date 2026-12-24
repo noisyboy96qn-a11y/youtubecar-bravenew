@@ -1,7 +1,7 @@
 [package]
 name = "youtubecar-adblock"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 license = "MPL-2.0"
 publish = false
 
@@ -10,6 +10,6 @@ name = "youtubecar_adblock"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Brave's maintained Rust content-blocking engine.
-adblock = { version = "0.14", default-features = true }
+# Avoid the single-thread feature so Engine can be held behind a process-wide Mutex.
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 jni = "0.21"
