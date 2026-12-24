@@ -2,24 +2,26 @@
 
 This is a native JNI bridge scaffold for Brave's `adblock-rust` engine.
 
-## Java/Kotlin API expected by JNI
+## Java API expected by JNI
 
-The exported JNI names currently assume this Java package and class:
+The exported JNI names assume this Java class with static native methods:
 
-```kotlin
-package com.youtubecar.adblock
+```java
+package com.youtubecar.adblock;
 
-object BraveAdblock {
-    init {
-        System.loadLibrary("youtubecar_adblock")
+public final class BraveAdblock {
+    static {
+        System.loadLibrary("youtubecar_adblock");
     }
 
-    external fun nativeInitialize(filterRules: String): Int
-    external fun nativeIsBlocked(
-        url: String,
-        sourceUrl: String,
-        requestType: String
-    ): Boolean
+    private BraveAdblock() {}
+
+    public static native int nativeInitialize(String filterRules);
+    public static native boolean nativeIsBlocked(
+        String url,
+        String sourceUrl,
+        String requestType
+    );
 }
 ```
 
