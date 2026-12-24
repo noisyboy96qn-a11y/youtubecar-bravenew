@@ -266,6 +266,129 @@ def patch_no_fullscreen_ime(decoded: Path) -> None:
     target.write_text(source.rstrip() + "\n\n" + method, encoding="utf-8")
 
 
+def patch_car_input_proxy(decoded: Path) -> None:
+    """Keep Android Auto's required CarTextInput attached/focusable, but hide
+    its duplicate top-row UI; page input is mirrored into the WebView via JS.
+    Defer the car input controller until the row has completed layout.
+    """
+    layout = decoded / "res/layout/player.xml"
+    if not layout.exists():
+        raise RuntimeError(f"player layout not found: {layout}")
+    xml = layout.read_text(encoding="utf-8")
+    marker = 'android:id="@id/web_input_row"'
+    marker_at = xml.find(marker)
+    if marker_at < 0:
+        raise RuntimeError("web_input_row not found in player layout")
+    tag_start = xml.rfind("<LinearLayout", 0, marker_at)
+    tag_end = xml.find(">", marker_at)
+    if tag_start < 0 or tag_end < 0:
+        raise RuntimeError("could not isolate web_input_row layout tag")
+    tag_end += 1
+    tag = xml[tag_start:tag_end]
+    if 'android:alpha="0.0"' not in tag:
+        if 'android:layout_height="52.0dp"' not in tag:
+            raise RuntimeError("web_input_row height differs from inspected APK")
+        tag = tag.replace('android:layout_height="52.0dp"', 'android:layout_height="1.0dp"')
+        tag = tag.replace(marker, marker + ' android:alpha="0.0"')
+        xml = xml[:tag_start] + tag + xml[tag_end:]
+        layout.write_text(xml, encoding="utf-8")
+    elif 'android:layout_height="1.0dp"' not in tag:
+        raise RuntimeError("web_input_row has a partial/unknown proxy layout patch")
+
+    screen = decoded / "smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali"
+    if not screen.exists():
+        raise RuntimeError(f"PlayerScreen class not found: {screen}")
+    source = screen.read_text(encoding="utf-8")
+    field = ".field private pageInputPending:Z"
+    method_name = ".method public startPendingCarInput()V"
+    old_start = """    iget-object v1, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->host:Lcom/otonoj1301/ytcar/ui/UiHost;
+    iget-object v0, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->webInput:Landroid/widget/EditText;
+    invoke-interface {v1, v0}, Lcom/otonoj1301/ytcar/ui/UiHost;->startInput(Landroid/widget/EditText;)V"""
+    new_start = """    const/4 v1, 0x1
+    iput-boolean v1, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->pageInputPending:Z
+
+    # Wait until the just-shown 1dp CarTextInput proxy has completed layout.
+    iget-object v16, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->main:Landroid/os/Handler;
+    new-instance v17, Lcom/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart;
+    invoke-direct {v17, v0}, Lcom/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart;-><init>(Lcom/otonoj1301/ytcar/ui/PlayerScreen;)V
+    const-wide/16 v18, 0x50
+    invoke-virtual {v16, v17, v18, v19}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z"""
+    if method_name not in source:
+        if source.count(old_start) != 1:
+            raise RuntimeError("could not uniquely locate Android Auto input start call")
+        if field not in source:
+            anchor = ".field private changingInput:Z"
+            if anchor not in source:
+                raise RuntimeError("PlayerScreen changingInput field not found")
+            source = source.replace(anchor, anchor + "\n" + field, 1)
+        source = source.replace(old_start, new_start, 1)
+
+        close_sig = ".method private closePageInput()V\n    .locals 2"
+        if source.count(close_sig) != 1:
+            raise RuntimeError("could not uniquely locate closePageInput()")
+        source = source.replace(
+            close_sig,
+            close_sig + "\n\n    const/4 v0, 0x0\n    iput-boolean v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->pageInputPending:Z",
+            1
+        )
+
+        helper_method = """
+.method public startPendingCarInput()V
+    .locals 2
+
+    iget-boolean v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->pageInputPending:Z
+    if-eqz v0, :input_done
+
+    const/4 v0, 0x0
+    iput-boolean v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->pageInputPending:Z
+
+    iget-boolean v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->destroyed:Z
+    if-nez v0, :input_done
+
+    iget-object v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->host:Lcom/otonoj1301/ytcar/ui/UiHost;
+    iget-object v1, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->webInput:Landroid/widget/EditText;
+    invoke-interface {v0, v1}, Lcom/otonoj1301/ytcar/ui/UiHost;->startInput(Landroid/widget/EditText;)V
+
+    :input_done
+    return-void
+.end method
+"""
+        source = source.rstrip() + "\n\n" + helper_method
+        screen.write_text(source, encoding="utf-8")
+    elif field not in source:
+        raise RuntimeError("PlayerScreen input-start method exists without pending flag field")
+
+    runnable = decoded / "smali/com/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart.smali"
+    runnable_source = """.class public final Lcom/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final screen:Lcom/otonoj1301/ytcar/ui/PlayerScreen;
+
+.method public constructor <init>(Lcom/otonoj1301/ytcar/ui/PlayerScreen;)V
+    .locals 0
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart;->screen:Lcom/otonoj1301/ytcar/ui/PlayerScreen;
+    return-void
+.end method
+
+.method public run()V
+    .locals 1
+
+    iget-object v0, p0, Lcom/otonoj1301/ytcar/ui/PlayerScreen$CarInputStart;->screen:Lcom/otonoj1301/ytcar/ui/PlayerScreen;
+    invoke-virtual {v0}, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->startPendingCarInput()V
+    return-void
+.end method
+"""
+    if runnable.exists():
+        if runnable.read_text(encoding="utf-8") != runnable_source:
+            raise RuntimeError(f"refusing to overwrite unexpected input runnable: {runnable}")
+    else:
+        runnable.parent.mkdir(parents=True, exist_ok=True)
+        runnable.write_text(runnable_source, encoding="utf-8")
+
+
 def patch(decoded: Path, native_libs: Path) -> list[str]:
     manifest = decoded / "AndroidManifest.xml"
     if not manifest.exists():
@@ -307,8 +430,9 @@ def patch(decoded: Path, native_libs: Path) -> list[str]:
     source = source[:start] + patched_method.rstrip() + source[end:]
     target.write_text(source, encoding="utf-8")
 
-    # Prevent Android IME extract mode for the custom WebView's text fields.
-    patch_no_fullscreen_ime(decoded)
+    # Android Auto uses CarTextInput for web page text fields. Keep its input
+    # proxy active but visually collapsed, and defer startInput until layout.
+    patch_car_input_proxy(decoded)
 
     bridge = decoded / BRIDGE_SMALI
     bridge.parent.mkdir(parents=True, exist_ok=True)
@@ -349,7 +473,7 @@ def main() -> int:
     print(f"Patched package: {EXPECTED_PACKAGE}")
     print(f"WebView hook: {TARGET_SMALI}")
     print(f"Bridge class: {BRIDGE_SMALI}")
-    print(f"Keyboard UI fix: {WEBVIEW_SMALI} (IME_FLAG_NO_FULLSCREEN)")
+    print("Android Auto input fix: hidden CarTextInput proxy + deferred focus")
     print("Native libraries:")
     for item in copied:
         print(f"  - {item}")
